@@ -544,7 +544,10 @@
         <!-- ── FFT 实时频谱 ── -->
         <div class="card" style="margin-bottom:10px;">
             <div class="card-header"><i class="fas fa-chart-bar"></i> FFT 实时频谱 <span style="font-weight:400;font-size:0.7rem;margin-left:auto;" id="fftRpmDisplay">RPM: --</span></div>
-            <div class="chart-box" id="fftChart" style="height:220px;"></div>
+            <div style="position:relative;">
+                <canvas id="fftCanvas" style="width:100%;height:220px;"></canvas>
+                <div id="fftTooltip" style="display:none;position:absolute;pointer-events:none;background:rgba(11,18,32,0.95);border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 10px;font-size:0.75rem;color:var(--text-primary);white-space:nowrap;z-index:10;box-shadow:0 4px 12px rgba(0,0,0,0.5);"></div>
+            </div>
             <div style="text-align:center;margin-top:4px;font-size:0.75rem;color:var(--amber);" id="fftDiagDisplay">诊断: --</div>
         </div>
 
@@ -723,7 +726,7 @@
         // ==========================================
         //  仪表盘逻辑
         // ==========================================
-        const MQTT_BROKER = 'wss://broker.emqx.io:8084/mqtt';
+        const MQTT_BROKER = 'wss://11dda059.r8.cpolar.cn/mqtt';
         const MQTT_TOPIC = '/pump/status';
         const CTRL_TOPIC = '/pump/control';
         const THRESHOLD_TOPIC = '/pump/threshold';
@@ -739,12 +742,35 @@
             harmonic_search_half_width_hz: 200, harmonic_search_min_hz: 400
         };
 
+        /* ── 设置面板输入框实时同步 ──
+         * MQTT 新状态到达时同步输入框值；用户正在编辑(focus)或已改过未提交(dirty)的不覆盖 */
+        const THR_INPUT_IDS = ['thrVib', 'thrCur', 'thrTemp'];
+        const FFT_INPUT_IDS = ['fftRpmMin', 'fftRpmMax', 'diagCav', 'diagMis', 'diagImb', 'diagTE',
+                               'diagBmul', 'diagBamp', 'diagHtol', 'diagPpro', 'diagHhalf', 'diagHmin'];
+
+        function syncInput(id, val) {
+            const el = document.getElementById(id);
+            if (el && document.activeElement !== el && !el.dataset.dirty) el.value = val;
+        }
+        function armDirtyTracking(ids) {
+            ids.forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.addEventListener('input', () => { el.dataset.dirty = '1'; });
+            });
+        }
+        function clearDirty(ids) {
+            ids.forEach(id => {
+                const el = document.getElementById(id);
+                if (el) delete el.dataset.dirty;
+            });
+        }
+
         /* WiFi 配置结果反馈 */
         let lastWifiResult = 0;         /* 最近一次 WiFi 配置结果码: 0=无, 0x10=成功, 0x11=失败, 0x12=格式错误 */
         let lastWifiResultTime = 0;     /* 结果时间戳 (秒) */
         let wifiSendTime = 0;           /* 发送配置时的 Date.now() */
 
-        let statusChart, vibWaveChart, curWaveChart, tempWaveChart, fftChart;
+        let statusChart, vibWaveChart, curWaveChart, tempWaveChart;
         const maxDataPoints = 50;
         const waveData = { x: [], y: [], z: [], temp: [], cur: [] };
 
@@ -758,7 +784,7 @@
 
         const FAULT_NAMES = {
             0: '正常', 1: '转子不平衡', 2: '轴不对中',
-            3: '汽蚀', 4: '', 5: '轴承故障'
+            3: '汽蚀', 4: '', 5: '轴承故障', 6: '无法判断'
         };
 
         let espOnline = false;
@@ -905,26 +931,119 @@
                 series: [{ name: '温度', type: 'line', data: [], smooth: true, symbol: 'none', lineStyle: { color: '#f59e0b', width: 1.8 }, areaStyle: { color: 'rgba(245,158,11,0.06)' }, endLabel: { show: true, formatter: '{c}°C', color: '#f59e0b', fontSize: 10, offset: [4,0] } }]
             }));
 
-            /* ── FFT 实时频谱图（120 bin 柱状图，与 LCD 显示一致） ── */
-            fftChart = echarts.init(document.getElementById('fftChart'));
-            fftChart.setOption({
-                tooltip: { trigger: 'axis', backgroundColor: 'rgba(11,18,32,0.95)', borderColor: 'rgba(255,255,255,0.08)', textStyle: { color: '#f1f5f9', fontSize: 11 },
-                    formatter: function(params) { let p = params[0]; return '频率: ' + (p.dataIndex * 200 / 119).toFixed(1) + ' Hz<br/>幅值: ' + p.value; }
-                },
-                grid: { top: 8, right: 16, bottom: 24, left: 44 },
-                xAxis: { type: 'category',
-                    data: Array.from({length: 120}, function(_, i) { return (i % 20 === 0) ? (i * 200 / 119).toFixed(0) + 'Hz' : ''; }),
-                    axisLine: { lineStyle: { color: 'rgba(255,255,255,0.08)' } },
-                    axisLabel: { color: '#64748b', fontSize: 9, interval: 0 },
-                    axisTick: { alignWithLabel: true, show: false }
-                },
-                yAxis: { type: 'value', name: '幅值', nameTextStyle: { color: '#64748b', fontSize: 9 }, splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } }, axisLabel: { color: '#64748b', fontSize: 9 } },
-                series: [{ name: 'FFT频谱', type: 'bar', data: new Array(120).fill(0),
-                    barWidth: '100%', barCategoryGap: 0, barGap: 0,
-                    itemStyle: { color: '#06b6d4' }
-                }]
-            });
+            /* ── FFT 实时频谱图（Canvas 2D 原子刷新，与 LCD 显示一致） ── */
         }
+
+        /* ── Canvas 2D FFT 频谱图（同步原子刷新，等价于 LVGL lv_chart_refresh） ── */
+        let fftSpectrumCache = [];                  /* 缓存最新频谱数据供 tooltip 查询 */
+        function drawFFTSpectrum(spectrum) {
+            const canvas = document.getElementById('fftCanvas');
+            if (!canvas) return;
+
+            fftSpectrumCache = spectrum;
+
+            const dpr = window.devicePixelRatio || 1;
+            const dw = canvas.offsetWidth;
+            const dh = canvas.offsetHeight;
+            if (!dw || !dh) return;
+            if (canvas.width !== dw * dpr || canvas.height !== dh * dpr) {
+                canvas.width  = dw * dpr;
+                canvas.height = dh * dpr;
+            }
+            const ctx = canvas.getContext('2d');
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+            const w = dw, h = dh;
+            const M = { top: 8, right: 8, bottom: 24, left: 44 };
+            const pw = w - M.left - M.right;
+            const ph = h - M.top - M.bottom;
+            const bins = spectrum.length;
+            const barW = pw / bins;
+
+            /* clear */
+            ctx.clearRect(0, 0, w, h);
+
+            /* plot background */
+            ctx.fillStyle = 'rgba(11,18,32,0.6)';
+            ctx.fillRect(M.left, M.top, pw, ph);
+
+            /* Y-axis grid + labels */
+            const maxVal = Math.max.apply(null, spectrum) || 1;
+            const ySteps = 4;
+            ctx.fillStyle = '#64748b';
+            ctx.font = '9px sans-serif';
+            ctx.textAlign = 'right';
+            for (let i = 0; i <= ySteps; i++) {
+                const y = M.top + ph * i / ySteps;
+                const val = Math.round(maxVal * 256 * (ySteps - i) / ySteps);
+                ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+                ctx.beginPath();
+                ctx.moveTo(M.left, y);
+                ctx.lineTo(w - M.right, y);
+                ctx.stroke();
+                ctx.fillText(val, M.left - 4, y + 3);
+            }
+
+            /* Y-axis name */
+            ctx.textAlign = 'left';
+            ctx.fillText('幅值', 2, M.top + ph / 2);
+
+            /* X-axis frequency labels */
+            ctx.textAlign = 'center';
+            const freqPerBin = 400 / bins;
+            for (let i = 0; i < bins; i += 40) {
+                const x = M.left + i * barW;
+                ctx.fillText((i * freqPerBin).toFixed(0) + 'Hz', x, h - M.bottom + 11);
+            }
+
+            /* bars — all in one synchronous loop */
+            for (let i = 0; i < bins; i++) {
+                const bh = Math.max(0, (spectrum[i] / maxVal) * ph);
+                if (bh < 0.5) continue;
+                ctx.fillStyle = '#06b6d4';
+                ctx.fillRect(M.left + i * barW, M.top + ph - bh, Math.max(barW, 1), bh);
+            }
+        }
+
+        /* ── FFT Canvas 鼠标悬停 tooltip ── */
+        (function() {
+            const canvas = document.getElementById('fftCanvas');
+            const tooltip = document.getElementById('fftTooltip');
+            if (!canvas || !tooltip) return;
+
+            canvas.addEventListener('mousemove', function(e) {
+                const rect = canvas.getBoundingClientRect();
+                const mx = e.clientX - rect.left;
+                const my = e.clientY - rect.top;
+                const w = rect.width, h = rect.height;
+                const M = { top: 8, right: 8, bottom: 24, left: 44 };
+                const pw = w - M.left - M.right;
+                const ph = h - M.top - M.bottom;
+                const bins = fftSpectrumCache.length;
+                if (!bins || mx < M.left || mx > w - M.right || my < M.top || my > h - M.bottom) {
+                    tooltip.style.display = 'none';
+                    return;
+                }
+                const idx = Math.floor((mx - M.left) / pw * bins);
+                if (idx < 0 || idx >= bins) { tooltip.style.display = 'none'; return; }
+                const freqPerBin = 400 / bins;
+                const freq = (idx * freqPerBin).toFixed(1);
+                const amp  = fftSpectrumCache[idx] * 256;
+                tooltip.innerHTML = '<span style="color:var(--accent);">' + freq + ' Hz</span> &nbsp;幅值 ' + amp;
+                tooltip.style.display = 'block';
+                /* 防止 tooltip 超出卡片右/上边界 */
+                let tx = e.clientX - rect.left + 14;
+                let ty = e.clientY - rect.top - 32;
+                if (tx + tooltip.offsetWidth > w) tx = tx - tooltip.offsetWidth - 28;
+                if (ty < 0) ty = e.clientY - rect.top + 14;
+                tooltip.style.left = tx + 'px';
+                tooltip.style.top  = ty + 'px';
+            });
+
+            canvas.addEventListener('mouseleave', function() {
+                tooltip.style.display = 'none';
+            });
+        })();
 
         function updateCharts(data) {
             document.getElementById('accelXVal').textContent = (data.acc_x ?? 0).toString();
@@ -969,6 +1088,12 @@
                 var el; el = document.getElementById('thrVibCur'); if (el) el.textContent = data.vib_threshold;
                 el = document.getElementById('thrCurCur'); if (el) el.textContent = ((data.cur_threshold ?? 200) / 1000).toFixed(3);
                 el = document.getElementById('thrTempCur'); if (el) el.textContent = ((data.temp_threshold ?? 270) / 10).toFixed(1);
+                /* 面板打开时同步输入框（未编辑的才覆盖） */
+                if (currentSheet === 'threshold') {
+                    syncInput('thrVib', data.vib_threshold);
+                    syncInput('thrCur', ((data.cur_threshold ?? 200) / 1000).toFixed(3));
+                    syncInput('thrTemp', ((data.temp_threshold ?? 270) / 10).toFixed(1));
+                }
             }
 
             if (data.rpm_1x_min_hz !== undefined) {
@@ -980,6 +1105,10 @@
                 e2 = document.getElementById('fftRpmMaxCur'); if (e2) e2.textContent = rpmMaxHz;
                 e2 = document.getElementById('fftRpmMinRPM'); if (e2) e2.textContent = Math.round(rpmMinHz * 60);
                 e2 = document.getElementById('fftRpmMaxRPM'); if (e2) e2.textContent = Math.round(rpmMaxHz * 60);
+                if (currentSheet === 'fft') {
+                    syncInput('fftRpmMin', rpmMinHz);
+                    syncInput('fftRpmMax', rpmMaxHz);
+                }
             }
             /* 扩展诊断配置参数（undefined 表示主控端尚未上报，逐字段回退默认值） */
             /* ponytail: ?? 代替 || — 0 是合法参数值，不应被默认值覆盖 */
@@ -994,6 +1123,20 @@
                 currentDiagConfig.total_energy_threshold = data.total_energy_threshold ?? 80000000;
                 currentDiagConfig.harmonic_search_half_width_hz = data.harmonic_search_half_width_hz ?? 200;
                 currentDiagConfig.harmonic_search_min_hz = data.harmonic_search_min_hz ?? 400;
+                /* FFT 面板打开时同步输入框（换算公式与 openFFTSheet 一致） */
+                if (currentSheet === 'fft') {
+                    const dc = currentDiagConfig;
+                    syncInput('diagCav', (dc.cavitation_hf_ratio / 1000).toFixed(3));
+                    syncInput('diagMis', (dc.misalignment_2x1x_ratio / 100).toFixed(2));
+                    syncInput('diagImb', (dc.imbalance_2x1x_max / 100).toFixed(2));
+                    syncInput('diagTE', dc.total_energy_threshold);
+                    syncInput('diagBmul', (dc.bearing_freq_multiplier / 10).toFixed(1));
+                    syncInput('diagBamp', (dc.bearing_amp_ratio / 1000).toFixed(3));
+                    syncInput('diagHtol', (dc.harmonic_tolerance_hz / 10).toFixed(1));
+                    syncInput('diagPpro', (dc.peak_prominence_min / 10).toFixed(1));
+                    syncInput('diagHhalf', (dc.harmonic_search_half_width_hz / 10).toFixed(1));
+                    syncInput('diagHmin', (dc.harmonic_search_min_hz / 10).toFixed(1));
+                }
             }
 
             /* ── WiFi 配置结果反馈 ── */
@@ -1038,18 +1181,18 @@
 
             /* ── FFT 频谱图更新（120 bin 真实频谱数据） ── */
             let spectrum = data.fft_spectrum;
-            if (spectrum && Array.isArray(spectrum) && spectrum.length === 120) {
-                fftChart.setOption({ series: [{ data: spectrum }] });
+            if (spectrum && Array.isArray(spectrum) && spectrum.length === 240) {
+                drawFFTSpectrum(spectrum);
             }
             /* RPM 显示 */
-            let fftRpm = data.fft_last_rpm ?? 0;
-            document.getElementById('fftRpmDisplay').textContent = fftRpm > 0 ? ('RPM: ' + fftRpm) : 'RPM: --';
-            /* FFT 诊断 */
             let fType = data.fault_type ?? 0;
-            let fName = FAULT_NAMES[fType] || '正常';
+            let fftRpm = data.fft_last_rpm ?? 0;
+            document.getElementById('fftRpmDisplay').textContent = (fftRpm > 0 && fType !== 6) ? ('RPM: ' + fftRpm) : 'RPM: --';
+            /* FFT 诊断 */
+            let fName = FAULT_NAMES[fType] || '未知';
             let diagEl = document.getElementById('fftDiagDisplay');
             diagEl.textContent = '诊断: ' + fName;
-            diagEl.style.color = (fType > 0) ? '#ef4444' : '#10b981';
+            diagEl.style.color = (fType === 6) ? '#f59e0b' : (fType > 0) ? '#ef4444' : '#10b981';
 
             /* ── 停机原因 ── */
             let alarmR = data.alarm_reason ?? 0;
@@ -1069,13 +1212,9 @@
             } else if (stopReason) {
                 reasonEl.textContent = '停机原因: ' + stopReason;
                 reasonEl.style.color = (stopReason === '传感器报警停机') ? '#ef4444' : '#f59e0b';
-            } else if (status.includes('停止')) {
-                reasonEl.textContent = '停机原因: 远程控制停止';
-                reasonEl.style.color = '#f59e0b';
-            } else if (status.includes('故障')) {
-                reasonEl.textContent = '停机原因: 传感器报警停机';
-                reasonEl.style.color = '#ef4444';
             } else {
+                /* 只信主控端上报的 stop_reason（按 alarm_reason 位翻译），
+                   不再按 status 字符串反推，避免把普通停止误标为远程控制停止 */
                 reasonEl.textContent = '';
             }
 
@@ -1123,7 +1262,7 @@
             fName = FAULT_NAMES[faultType] || '未知';
             let fEl = document.getElementById('faultNameDisplay');
             fEl.textContent = fName;
-            fEl.style.color = (faultType > 0) ? '#ef4444' : '#10b981';
+            fEl.style.color = (faultType === 6) ? '#f59e0b' : (faultType > 0) ? '#ef4444' : '#10b981';
 
             const now = new Date().toLocaleTimeString();
             document.getElementById('lastUpdate').textContent = now;
@@ -1232,6 +1371,7 @@
                     <span class="hint">当前: <b id="thrTempCur">${(currentThresholds.temp_dc / 10).toFixed(1)}</b> °C</span>
                 </div>
             `;
+            armDirtyTracking(THR_INPUT_IDS);
             submitBtn.style.display = 'block';
             submitBtn.textContent = '应用阈值';
             submitBtn.onclick = submitThreshold;
@@ -1303,9 +1443,9 @@
                     <span class="hint">轴承峰>1X峰×此比例时触发，默认 0.150</span>
                 </div>
                 <div class="field">
-                    <label>谐波容差 (Hz)</label>
+                    <label>谐波半宽 (Hz)</label>
                     <input type="number" id="diagHtol" placeholder="3.0" min="0.5" max="20.0" step="0.1" value="${(d.harmonic_tolerance_hz/10).toFixed(1)}">
-                    <span class="hint">谐波匹配频率容差，默认 3.0 Hz</span>
+                    <span class="hint">1X/2X谐波频带半宽 + 3X搜索窗口，默认 3.0 Hz</span>
                 </div>
                 <div class="field">
                     <label>峰值显著性 (×均值)</label>
@@ -1325,6 +1465,7 @@
                     <span class="hint">2X搜索频率下限保护，默认 40.0 Hz</span>
                 </div>
             `;
+            armDirtyTracking(FFT_INPUT_IDS);
             submitBtn.style.display = 'block';
             submitBtn.textContent = '应用全部配置';
             submitBtn.onclick = submitFFTConfig;
@@ -1394,7 +1535,7 @@
 
             mqttClient.publish(THRESHOLD_TOPIC, payload, { qos: 1 }, (err) => {
                 if (err) { statusEl.textContent = '❌ 发送失败: ' + err.message; statusEl.style.color = '#ef4444'; }
-                else { statusEl.textContent = '✅ 阈值已发送'; statusEl.style.color = '#10b981'; }
+                else { statusEl.textContent = '✅ 阈值已发送'; statusEl.style.color = '#10b981'; clearDirty(THR_INPUT_IDS); }
             });
         }
 
@@ -1448,7 +1589,7 @@
             if (isNaN(bampRaw) || bampRaw < 0.05 || bampRaw > 1.00) {
                 statusEl.textContent = '⚠️ 轴承幅比范围: 0.050 ~ 1.000'; statusEl.style.color = '#f59e0b'; return; }
             if (isNaN(htolRaw) || htolRaw < 0.5 || htolRaw > 20.0) {
-                statusEl.textContent = '⚠️ 谐波容差范围: 0.5 ~ 20.0 Hz'; statusEl.style.color = '#f59e0b'; return; }
+                statusEl.textContent = '⚠️ 谐波半宽范围: 0.5 ~ 20.0 Hz'; statusEl.style.color = '#f59e0b'; return; }
             if (isNaN(pproRaw) || pproRaw < 1.0 || pproRaw > 20.0) {
                 statusEl.textContent = '⚠️ 峰值显著性范围: 1.0 ~ 20.0'; statusEl.style.color = '#f59e0b'; return; }
             if (isNaN(hhalfRaw) || hhalfRaw < 2.0 || hhalfRaw > 60.0) {
@@ -1474,7 +1615,7 @@
 
             mqttClient.publish(THRESHOLD_TOPIC, payload, { qos: 1 }, (err) => {
                 if (err) { statusEl.textContent = '❌ 发送失败: ' + err.message; statusEl.style.color = '#ef4444'; }
-                else { statusEl.textContent = '✅ 全部诊断配置已发送'; statusEl.style.color = '#10b981'; }
+                else { statusEl.textContent = '✅ 全部诊断配置已发送'; statusEl.style.color = '#10b981'; clearDirty(FFT_INPUT_IDS); }
             });
         }
 
