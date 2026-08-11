@@ -344,6 +344,31 @@
             font-family: var(--font-mono); font-weight: 700; font-size: 1rem;
         }
 
+        /* ── FFT 倍频比值 + 非谐波能量占比 ── */
+        .harm-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+            margin-top: 10px;
+        }
+        .harm-item {
+            display: flex; flex-direction: column; align-items: center; gap: 2px;
+            padding: 6px 4px;
+            border-radius: var(--radius-sm);
+            background: rgba(255,255,255,0.02);
+            border: 1px solid var(--border-subtle);
+            min-width: 0;
+        }
+        .harm-label {
+            font-size: 0.6rem; font-weight: 600; letter-spacing: 0.03em;
+            color: var(--text-muted); white-space: nowrap;
+        }
+        .harm-val {
+            font-family: var(--font-mono); font-size: 0.85rem; font-weight: 700;
+            color: var(--accent);
+        }
+        .harm-val.dash { color: var(--text-muted); }
+
         /* ── 维修建议横幅 ── */
         .maint-toast {
             margin-top: 10px;
@@ -548,19 +573,28 @@
                 <canvas id="fftCanvas" style="width:100%;height:220px;"></canvas>
                 <div id="fftTooltip" style="display:none;position:absolute;pointer-events:none;background:rgba(11,18,32,0.95);border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 10px;font-size:0.75rem;color:var(--text-primary);white-space:nowrap;z-index:10;box-shadow:0 4px 12px rgba(0,0,0,0.5);"></div>
             </div>
+            <!-- 倍频幅度比值 + 非谐波能量占比（纯前端计算，与主控端 fft_analysis.c 口径对齐） -->
+            <div class="harm-grid">
+                <div class="harm-item"><span class="harm-label">0.5X/1X</span><span class="harm-val dash" id="harm05x">--</span></div>
+                <div class="harm-item"><span class="harm-label">2X/1X</span><span class="harm-val dash" id="harm2x">--</span></div>
+                <div class="harm-item"><span class="harm-label">3X/1X</span><span class="harm-val dash" id="harm3x">--</span></div>
+                <div class="harm-item"><span class="harm-label">4X/1X</span><span class="harm-val dash" id="harm4x">--</span></div>
+                <div class="harm-item"><span class="harm-label">5X/1X</span><span class="harm-val dash" id="harm5x">--</span></div>
+                <div class="harm-item"><span class="harm-label">非谐波能量</span><span class="harm-val dash" id="harmNonHarm">--</span></div>
+            </div>
             <div style="text-align:center;margin-top:4px;font-size:0.75rem;color:var(--amber);" id="fftDiagDisplay">诊断: --</div>
         </div>
 
         <!-- ── 故障统计 ── -->
         <div class="card" style="margin-bottom:10px;">
-            <div class="card-header"><i class="fas fa-exclamation-triangle"></i> 故障与报警统计</div>
+            <div class="card-header"><i class="fas fa-exclamation-triangle"></i> 故障预测统计</div>
             <div class="fault-grid">
                 <div class="fault-chip"><span>🔴 不平衡</span><span class="fc-count" id="fcImbalance" style="color:var(--amber);">0</span></div>
                 <div class="fault-chip"><span>🟠 不对中</span><span class="fc-count" id="fcMisalign" style="color:var(--amber);">0</span></div>
                 <div class="fault-chip"><span>🟡 汽蚀</span><span class="fc-count" id="fcCavitation" style="color:var(--amber);">0</span></div>
-                <div class="fault-chip"><span>🔵 轴承故障</span><span class="fc-count" id="fcBearing" style="color:var(--amber);">0</span></div>
-                <div class="fault-chip"><span>📳 振动报警</span><span class="fc-count" id="acVib" style="color:var(--red);">0</span></div>
-                <div class="fault-chip"><span>🌡️ 温度报警</span><span class="fc-count" id="acTemp" style="color:var(--red);">0</span></div>
+                <div class="fault-chip"><span>🟢 松动</span><span class="fc-count" id="fcLooseness" style="color:var(--amber);">0</span></div>
+                <div class="fault-chip"><span>🔵 叶轮</span><span class="fc-count" id="fcImpeller" style="color:var(--amber);">0</span></div>
+                <div class="fault-chip"><span>🟣 轴承故障</span><span class="fc-count" id="fcBearing" style="color:var(--amber);">0</span></div>
             </div>
             <div class="maint-toast" id="maintBanner">
                 <i class="fas fa-tools"></i> <span id="maintText"></span>
@@ -726,8 +760,8 @@
         // ==========================================
         //  仪表盘逻辑
         // ==========================================
-        // const MQTT_BROKER = 'wss://11f18f96.r33.cpolar.top/mqtt';
-        const MQTT_BROKER = 'wss://broker.emqx.io:8084/mqtt';
+        const MQTT_BROKER = 'wss://ke1ir19670644.vicp.fun/mqtt';
+        // const MQTT_BROKER = 'wss://broker.emqx.io:8084/mqtt';
         const MQTT_TOPIC = '/pump/status';
         const CTRL_TOPIC = '/pump/control';
         const THRESHOLD_TOPIC = '/pump/threshold';
@@ -735,19 +769,21 @@
 
         let currentThresholds = { vib: 1200000, cur_ma: 200, temp_dc: 270 };
         let currentDiagConfig = {
-            rpm_min: 80, rpm_max: 1200,
+            rpm_min: 200, rpm_max: 900,
             cavitation_hf_ratio: 300, misalignment_2x1x_ratio: 70,
-            imbalance_2x1x_max: 25, bearing_freq_multiplier: 50,
-            bearing_amp_ratio: 150, harmonic_tolerance_hz: 30,
-            peak_prominence_min: 40, total_energy_threshold: 80000000,
-            harmonic_search_half_width_hz: 200, harmonic_search_min_hz: 400
+            imbalance_2x1x_max: 30, bearing_freq_multiplier: 30,
+            bearing_amp_ratio: 250, harmonic_tolerance_hz: 30,
+            peak_prominence_min: 40, imbalance_1x_abs_min: 74240,
+            harmonic_search_half_width_hz: 200, harmonic_search_min_hz: 400,
+            vpf_multiple: 60, vpf_amp_ratio: 600, looseness_half_ratio: 300, looseness_harm_ratio: 100
         };
 
         /* ── 设置面板输入框实时同步 ──
          * MQTT 新状态到达时同步输入框值；用户正在编辑(focus)或已改过未提交(dirty)的不覆盖 */
         const THR_INPUT_IDS = ['thrVib', 'thrCur', 'thrTemp'];
         const FFT_INPUT_IDS = ['fftRpmMin', 'fftRpmMax', 'diagCav', 'diagMis', 'diagImb', 'diagTE',
-                               'diagBmul', 'diagBamp', 'diagHtol', 'diagPpro', 'diagHhalf', 'diagHmin'];
+                               'diagBmul', 'diagBamp', 'diagHtol', 'diagPpro', 'diagHhalf', 'diagHmin',
+                               'diagVpf', 'diagVpfAmp', 'diagLhalf', 'diagLharm'];
 
         function syncInput(id, val) {
             const el = document.getElementById(id);
@@ -785,7 +821,8 @@
 
         const FAULT_NAMES = {
             0: '正常', 1: '转子不平衡', 2: '轴不对中',
-            3: '汽蚀', 4: '', 5: '轴承故障', 6: '无法判断'
+            3: '汽蚀', 4: '', 5: '轴承故障', 6: '松动',
+            7: '无法判断', 8: '叶轮故障'
         };
 
         let espOnline = false;
@@ -839,9 +876,9 @@
             document.getElementById('fcImbalance').textContent = '0';
             document.getElementById('fcMisalign').textContent = '0';
             document.getElementById('fcCavitation').textContent = '0';
+            document.getElementById('fcLooseness').textContent = '0';
+            document.getElementById('fcImpeller').textContent = '0';
             document.getElementById('fcBearing').textContent = '0';
-            document.getElementById('acVib').textContent = '0';
-            document.getElementById('acTemp').textContent = '0';
             document.getElementById('runtimeDisplay').textContent = '--h--m--s';
             document.getElementById('faultNameDisplay').textContent = '正常';
             document.getElementById('faultNameDisplay').style.color = '#10b981';
@@ -849,6 +886,23 @@
             /* 状态环 */
             const ring = document.getElementById('statusRing');
             ring.className = 'status-ring'; ring.innerHTML = '<i class="fas fa-circle-notch"></i>';
+            /* FFT 频谱清零（与其他显示数据一致，主控离线时不留旧数据） */
+            fftSpectrumCache = [];
+            fftLastRpm = 0;
+            const fftCv = document.getElementById('fftCanvas');
+            if (fftCv) {
+                const fctx = fftCv.getContext('2d');
+                fctx.clearRect(0, 0, fftCv.width, fftCv.height);
+            }
+            document.getElementById('fftRpmDisplay').textContent = 'RPM: --';
+            document.getElementById('fftDiagDisplay').textContent = '诊断: --';
+            /* 倍频比值网格重置（与频谱清零保持一致） */
+            FFT_RATIO_IDS.forEach(id => {
+                const el = document.getElementById(id);
+                if (el) { el.textContent = '--'; el.className = 'harm-val dash'; }
+            });
+            const nhEl = document.getElementById('harmNonHarm');
+            if (nhEl) { nhEl.textContent = '--'; nhEl.className = 'harm-val dash'; }
         }
 
         function setEspOnline(online) {
@@ -937,6 +991,7 @@
 
         /* ── Canvas 2D FFT 频谱图（同步原子刷新，等价于 LVGL lv_chart_refresh） ── */
         let fftSpectrumCache = [];                  /* 缓存最新频谱数据供 tooltip 查询 */
+        let fftLastRpm = 0;                         /* 最近一次主控端上报的 FFT 估算转速（供倍频比值计算） */
         function drawFFTSpectrum(spectrum) {
             const canvas = document.getElementById('fftCanvas');
             if (!canvas) return;
@@ -991,7 +1046,7 @@
 
             /* X-axis frequency labels */
             ctx.textAlign = 'center';
-            const freqPerBin = 400 / bins;
+            const freqPerBin = 500 / bins;
             for (let i = 0; i < bins; i += 40) {
                 const x = M.left + i * barW;
                 ctx.fillText((i * freqPerBin).toFixed(0) + 'Hz', x, h - M.bottom + 11);
@@ -1004,6 +1059,120 @@
                 ctx.fillStyle = '#06b6d4';
                 ctx.fillRect(M.left + i * barW, M.top + ph - bh, Math.max(barW, 1), bh);
             }
+        }
+
+        /* ── FFT 倍频比值 + 非谐波能量占比（纯前端计算，无需改联网端/主控端） ──
+         * 数据源: data.fft_spectrum(240 bins, 每bin ≈ 500/240 ≈ 2.083Hz, uint16=幅度×256)
+         * 口径与主控端 fft_analysis.c classify_fault() 对齐：
+         *   - 1X 频率优先用 fft_last_rpm/60（主控端抛物线插值精确值），无效时回退在
+         *     [rpm_1x_min_hz/10, rpm_1x_max_hz/10] 窗口找峰
+         *   - 0.5X 搜索半宽 = harmonic_tolerance_hz(×10→Hz)，2X~5X = harmonic_search_half_width_hz(×10→Hz)
+         *   - 2X/3X 倍频带锚定实际峰位置(±tol)，0.5X/4X/5X 锚定理论位置(±tol)
+         *   - 目标频率 >500Hz(Nyquist) 时幅度被 DLPF 衰减不可信 → 显示 "--"
+         * 注: 网页端数据为主控端 512-bin 频谱的下采样最大值，数值为近似口径。 */
+        const FFT_MAX_HZ = 500;                /* 与主控端 DLPF_CUTOFF_HZ 一致 (Nyquist) */
+        const FFT_RATIO_IDS = ['harm05x', 'harm2x', 'harm3x', 'harm4x', 'harm5x'];
+
+        /* 在 [fMin, fMax]Hz 窗口内找最大幅度 bin（与主控端 find_peak_bin 同口径，含边界 clamp） */
+        function findPeakBin(spectrum, fMin, fMax) {
+            const bins = spectrum.length;
+            const res = FFT_MAX_HZ / bins;
+            let lo = Math.max(1, Math.floor(fMin / res));
+            let hi = Math.min(bins - 1, Math.floor(fMax / res));
+            if (lo > hi) return -1;
+            let best = -1, bestAmp = 0;
+            for (let i = lo; i <= hi; i++) {
+                if (spectrum[i] > bestAmp) { bestAmp = spectrum[i]; best = i; }
+            }
+            return bestAmp > 0 ? best : -1;
+        }
+
+        function updateFFTRatios(spectrum) {
+            const bins = spectrum.length;
+            const setVal = (id, v) => {
+                const el = document.getElementById(id);
+                if (el) { el.textContent = v; el.className = (v === '--') ? 'harm-val dash' : 'harm-val'; }
+            };
+            const fmt = v => v.toFixed(2);
+            if (!bins || bins !== 240) {                     /* 数据未就绪 */
+                FFT_RATIO_IDS.forEach(id => setVal(id, '--'));
+                setVal('harmNonHarm', '--');
+                return;
+            }
+
+            /* ── 1. 1X 频率与幅度 ── */
+            const res = FFT_MAX_HZ / bins;
+            const cfg = currentDiagConfig;
+            let f1x = 0, a1x = 0;
+            let fftRpm = (typeof fftLastRpm !== 'undefined') ? fftLastRpm : 0;
+            let f1xFromRpm = 0;
+            if (fftRpm > 0) f1xFromRpm = fftRpm / 60.0;
+            if (f1xFromRpm >= (cfg.rpm_min / 10) && f1xFromRpm <= (cfg.rpm_max / 10)) {
+                f1x = f1xFromRpm;                            /* 信任主控端抛物线插值结果 */
+            } else {
+                const b = findPeakBin(spectrum, cfg.rpm_min / 10, cfg.rpm_max / 10);
+                if (b >= 0) f1x = b * res;                   /* 回退：本地窗口找峰 */
+            }
+            if (f1x <= 0) {                                  /* 找不到 1X → 全部不可算 */
+                FFT_RATIO_IDS.forEach(id => setVal(id, '--'));
+                setVal('harmNonHarm', '--');
+                return;
+            }
+            a1x = Math.max(0, spectrum[Math.min(bins - 1, Math.round(f1x / res))]) * 256;
+            if (a1x <= 0) {                                  /* 1X 幅度为零 → 比值无意义 */
+                FFT_RATIO_IDS.forEach(id => setVal(id, '--'));
+                setVal('harmNonHarm', '--');
+                return;
+            }
+
+            /* ── 2. 倍频峰搜索（2X/3X 锚定实际峰位置，0.5X/4X/5X 用理论位置；超 Nyquist 显示 "--"） ──
+             * 半宽口径: 0.5X 用 harmonic_tolerance_hz，其余用 harmonic_search_half_width_hz */
+            const tol = (cfg.harmonic_tolerance_hz ?? 30) / 10;
+            const halfW = (cfg.harmonic_search_half_width_hz ?? 200) / 10;
+            const PEAK_DEFS = [
+                { id: 'harm05x', mult: 0.5, wide: tol,   trust: () => true },
+                { id: 'harm2x',  mult: 2.0, wide: halfW, trust: () => f1x * 2.0 <= FFT_MAX_HZ },
+                { id: 'harm3x',  mult: 3.0, wide: halfW, trust: () => f1x * 3.0 <= FFT_MAX_HZ },
+                { id: 'harm4x',  mult: 4.0, wide: halfW, trust: () => f1x * 4.0 <= FFT_MAX_HZ },
+                { id: 'harm5x',  mult: 5.0, wide: halfW, trust: () => f1x * 5.0 <= FFT_MAX_HZ }
+            ];
+            const peaks = {};                                /* mult -> {freq, amp} 实际峰（找不到则为 null） */
+            for (const d of PEAK_DEFS) {
+                if (!d.trust()) { peaks[d.mult] = null; continue; }
+                const target = f1x * d.mult;
+                const b = findPeakBin(spectrum, Math.max(0, target - d.wide), Math.min(FFT_MAX_HZ, target + d.wide));
+                if (b >= 0) peaks[d.mult] = { freq: b * res, amp: spectrum[b] * 256 };
+                else peaks[d.mult] = null;
+            }
+
+            /* ── 3. 显示倍频比值（峰不存在 → "--"） ── */
+            const displayRatio = mult => {
+                const p = peaks[mult];
+                return (p && p.amp > 0) ? fmt(p.amp / a1x) : '--';
+            };
+            for (const d of PEAK_DEFS) setVal(d.id, displayRatio(d.mult));
+
+            /* ── 4. 非谐波能量占比（与主控端第 6 步同口径） ── */
+            /* 谐波带: 0.5X/1X 理论位置, 2X/3X 实际峰位置, 4X/5X 理论位置(封顶 Nyquist) — 均 ±harmonic_tolerance */
+            const bands = [];
+            bands.push({ lo: f1x * 0.5 - tol, hi: f1x * 0.5 + tol });
+            bands.push({ lo: f1x - tol, hi: f1x + tol });
+            for (const m of [2, 3, 4, 5]) {
+                const p = peaks[m];
+                const c = (m <= 3 && p) ? p.freq : f1x * m;  /* 2X/3X 有实际峰则锚定峰位 */
+                bands.push({ lo: c - tol, hi: c + tol });
+            }
+            let totalE = 0, harmE = 0;
+            for (let i = 1; i < bins; i++) {                 /* 跳过 DC，与 band_energy 一致 */
+                const e = spectrum[i] * spectrum[i];
+                totalE += e;
+                const f = i * res;
+                for (const b of bands) {
+                    if (f >= b.lo && f <= b.hi) { harmE += e; break; }
+                }
+            }
+            const ratio = (totalE > 0) ? (totalE - harmE) / totalE : 0;
+            setVal('harmNonHarm', (totalE > 0) ? (ratio * 100).toFixed(1) + '%' : '--');
         }
 
         /* ── FFT Canvas 鼠标悬停 tooltip ── */
@@ -1027,7 +1196,7 @@
                 }
                 const idx = Math.floor((mx - M.left) / pw * bins);
                 if (idx < 0 || idx >= bins) { tooltip.style.display = 'none'; return; }
-                const freqPerBin = 400 / bins;
+                const freqPerBin = 500 / bins;
                 const freq = (idx * freqPerBin).toFixed(1);
                 const amp  = fftSpectrumCache[idx] * 256;
                 tooltip.innerHTML = '<span style="color:var(--accent);">' + freq + ' Hz</span> &nbsp;幅值 ' + amp;
@@ -1098,8 +1267,8 @@
             }
 
             if (data.rpm_1x_min_hz !== undefined) {
-                currentDiagConfig.rpm_min = data.rpm_1x_min_hz;
-                currentDiagConfig.rpm_max = data.rpm_1x_max_hz ?? 1200;
+                currentDiagConfig.rpm_min = data.rpm_1x_min_hz ?? 200;
+                currentDiagConfig.rpm_max = data.rpm_1x_max_hz ?? 900;
                 var rpmMinHz = (data.rpm_1x_min_hz / 10).toFixed(1);
                 var rpmMaxHz = ((data.rpm_1x_max_hz ?? 1200) / 10).toFixed(1);
                 var e2; e2 = document.getElementById('fftRpmMinCur'); if (e2) e2.textContent = rpmMinHz;
@@ -1116,27 +1285,35 @@
             if (data.cavitation_hf_ratio !== undefined) {
                 currentDiagConfig.cavitation_hf_ratio = data.cavitation_hf_ratio ?? 300;
                 currentDiagConfig.misalignment_2x1x_ratio = data.misalignment_2x1x_ratio ?? 70;
-                currentDiagConfig.imbalance_2x1x_max = data.imbalance_2x1x_max ?? 25;
-                currentDiagConfig.bearing_freq_multiplier = data.bearing_freq_multiplier ?? 50;
-                currentDiagConfig.bearing_amp_ratio = data.bearing_amp_ratio ?? 150;
+                currentDiagConfig.imbalance_2x1x_max = data.imbalance_2x1x_max ?? 30;
+                currentDiagConfig.bearing_freq_multiplier = data.bearing_freq_multiplier ?? 30;
+                currentDiagConfig.bearing_amp_ratio = data.bearing_amp_ratio ?? 250;
                 currentDiagConfig.harmonic_tolerance_hz = data.harmonic_tolerance_hz ?? 30;
                 currentDiagConfig.peak_prominence_min = data.peak_prominence_min ?? 40;
-                currentDiagConfig.total_energy_threshold = data.total_energy_threshold ?? 80000000;
+                currentDiagConfig.imbalance_1x_abs_min = data.imbalance_1x_abs_min ?? 74240;
                 currentDiagConfig.harmonic_search_half_width_hz = data.harmonic_search_half_width_hz ?? 200;
                 currentDiagConfig.harmonic_search_min_hz = data.harmonic_search_min_hz ?? 400;
+                currentDiagConfig.vpf_multiple = data.vpf_multiple ?? 60;
+                currentDiagConfig.vpf_amp_ratio = data.vpf_amp_ratio ?? 600;
+                currentDiagConfig.looseness_half_ratio = data.looseness_half_ratio ?? 300;
+                currentDiagConfig.looseness_harm_ratio = data.looseness_harm_ratio ?? 100;
                 /* FFT 面板打开时同步输入框（换算公式与 openFFTSheet 一致） */
                 if (currentSheet === 'fft') {
                     const dc = currentDiagConfig;
                     syncInput('diagCav', (dc.cavitation_hf_ratio / 1000).toFixed(3));
                     syncInput('diagMis', (dc.misalignment_2x1x_ratio / 100).toFixed(2));
                     syncInput('diagImb', (dc.imbalance_2x1x_max / 100).toFixed(2));
-                    syncInput('diagTE', dc.total_energy_threshold);
+                    syncInput('diagTE', dc.imbalance_1x_abs_min);
                     syncInput('diagBmul', (dc.bearing_freq_multiplier / 10).toFixed(1));
                     syncInput('diagBamp', (dc.bearing_amp_ratio / 1000).toFixed(3));
                     syncInput('diagHtol', (dc.harmonic_tolerance_hz / 10).toFixed(1));
                     syncInput('diagPpro', (dc.peak_prominence_min / 10).toFixed(1));
                     syncInput('diagHhalf', (dc.harmonic_search_half_width_hz / 10).toFixed(1));
                     syncInput('diagHmin', (dc.harmonic_search_min_hz / 10).toFixed(1));
+                    syncInput('diagVpf', (dc.vpf_multiple / 10).toFixed(1));
+                    syncInput('diagVpfAmp', (dc.vpf_amp_ratio / 1000).toFixed(3));
+                    syncInput('diagLhalf', (dc.looseness_half_ratio / 1000).toFixed(3));
+                    syncInput('diagLharm', (dc.looseness_harm_ratio / 1000).toFixed(3));
                 }
             }
 
@@ -1188,12 +1365,20 @@
             /* RPM 显示 */
             let fType = data.fault_type ?? 0;
             let fftRpm = data.fft_last_rpm ?? 0;
-            document.getElementById('fftRpmDisplay').textContent = (fftRpm > 0 && fType !== 6) ? ('RPM: ' + fftRpm) : 'RPM: --';
+            /* UNAVAILABLE(7) 时基频峰存在但信号可信度不足，转速估算不可信，
+             * 与 LCD 端 (lvgl_user_port.c) 的 fft_last_fault != 7 显示保护一致 */
+            document.getElementById('fftRpmDisplay').textContent = (fftRpm > 0 && fType !== 7) ? ('RPM: ' + fftRpm) : 'RPM: --';
+            /* 倍频比值依赖：记录最新 RPM 供 updateFFTRatios 计算 1X 频率 */
+            fftLastRpm = (fftRpm > 0 && fType !== 7) ? fftRpm : 0;
+            /* 倍频比值 + 非谐波能量占比（纯前端计算，与主控端口径对齐） */
+            if (spectrum && Array.isArray(spectrum) && spectrum.length === 240) {
+                updateFFTRatios(spectrum);
+            }
             /* FFT 诊断 */
             let fName = FAULT_NAMES[fType] || '未知';
             let diagEl = document.getElementById('fftDiagDisplay');
             diagEl.textContent = '诊断: ' + fName;
-            diagEl.style.color = (fType === 6) ? '#f59e0b' : (fType > 0) ? '#ef4444' : '#10b981';
+            diagEl.style.color = (fType === 7) ? '#f59e0b' : (fType > 0) ? '#ef4444' : '#10b981';
 
             /* ── 停机原因 ── */
             let alarmR = data.alarm_reason ?? 0;
@@ -1220,7 +1405,7 @@
             }
 
             let pumpStateEl = document.getElementById('pumpStateText');
-            if (faultType > 0 && faultType <= 5) {
+            if (faultType > 0 && faultType !== 7) {
                 let faultName = FAULT_NAMES[faultType];
                 if (!(alarmR & ALARM_REASON_VIB) && !status.includes('故障') && !status.includes('停止')) {
                     pumpStateEl.textContent = '当前状态：' + stateText + ' (FFT: ' + faultName + ')';
@@ -1236,16 +1421,18 @@
             document.getElementById('fcImbalance').textContent = fcImb;
             document.getElementById('fcMisalign').textContent = fcMis;
             document.getElementById('fcCavitation').textContent = fcCav;
+            document.getElementById('fcLooseness').textContent = data.fc_looseness ?? 0;
+            document.getElementById('fcImpeller').textContent = data.fc_impeller ?? 0;
             document.getElementById('fcBearing').textContent = fcBrg;
-            document.getElementById('acVib').textContent = data.ac_vib ?? 0;
-            document.getElementById('acTemp').textContent = data.ac_temp ?? 0;
 
             /* ── 维修建议（基于 FFT 持续诊断 suggestion_fault） ── */
             const SUGGESTION_MAP = {
                 1: '建议检查叶轮平衡',
                 2: '建议检查联轴器对中',
                 3: '建议检查进口压力或液位',
-                5: '建议维修或更换轴承'
+                5: '建议维修或更换轴承',
+                6: '建议检查地脚螺栓与配合间隙',
+                8: '检查叶轮叶片磨损与间隙'
             };
             let suggestionFault = data.suggestion_fault ?? 0;
             let maintBanner = document.getElementById('maintBanner');
@@ -1263,7 +1450,7 @@
             fName = FAULT_NAMES[faultType] || '未知';
             let fEl = document.getElementById('faultNameDisplay');
             fEl.textContent = fName;
-            fEl.style.color = (faultType === 6) ? '#f59e0b' : (faultType > 0) ? '#ef4444' : '#10b981';
+            fEl.style.color = (faultType === 7) ? '#f59e0b' : (faultType > 0) ? '#ef4444' : '#10b981';
 
             const now = new Date().toLocaleTimeString();
             document.getElementById('lastUpdate').textContent = now;
@@ -1401,12 +1588,12 @@
                 <div class="section-label">━ 基频搜索范围 ━</div>
                 <div class="field">
                     <label>1X基频下限 (Hz)</label>
-                    <input type="number" id="fftRpmMin" placeholder="8.0" min="0.1" max="200" step="0.1" value="${rpmMinHz}">
+                    <input type="number" id="fftRpmMin" placeholder="8.0" min="1.0" max="200" step="0.1" value="${rpmMinHz}">
                     <span class="hint">当前: <b id="fftRpmMinCur">${rpmMinHz}</b> Hz (≈ <b id="fftRpmMinRPM">${Math.round(rpmMinHz*60)}</b> RPM)</span>
                 </div>
                 <div class="field">
                     <label>1X基频上限 (Hz)</label>
-                    <input type="number" id="fftRpmMax" placeholder="120.0" min="0.1" max="200" step="0.1" value="${rpmMaxHz}">
+                    <input type="number" id="fftRpmMax" placeholder="120.0" min="1.0" max="200" step="0.1" value="${rpmMaxHz}">
                     <span class="hint">当前: <b id="fftRpmMaxCur">${rpmMaxHz}</b> Hz (≈ <b id="fftRpmMaxRPM">${Math.round(rpmMaxHz*60)}</b> RPM)</span>
                 </div>
 
@@ -1423,25 +1610,35 @@
                 </div>
                 <div class="field">
                     <label>不平衡2X/1X上限 (<触发)</label>
-                    <input type="number" id="diagImb" placeholder="0.25" min="0.05" max="2.00" step="0.01" value="${(d.imbalance_2x1x_max/100).toFixed(2)}">
-                    <span class="hint">2X/1X低于此值判断为不平衡，默认 0.25</span>
+                    <input type="number" id="diagImb" placeholder="0.30" min="0.05" max="2.00" step="0.01" value="${(d.imbalance_2x1x_max/100).toFixed(2)}">
+                    <span class="hint">2X/1X低于此值判断为不平衡，默认 0.30</span>
                 </div>
                 <div class="field">
-                    <label>总能量底噪阈值</label>
-                    <input type="number" id="diagTE" placeholder="80000000" min="1000000" max="500000000" step="1000000" value="${d.total_energy_threshold}">
-                    <span class="hint">低于此值视为静止/噪声，默认 80,000,000</span>
+                    <label>不平衡幅值下限 (1X峰)</label>
+                    <input type="number" id="diagTE" placeholder="74240" min="5000" max="1000000" step="1000" value="${d.imbalance_1x_abs_min}">
+                    <span class="hint">1X峰绝对幅度下限，低于视为静止/噪声，默认 74,240</span>
+                </div>
+                <div class="field">
+                    <label>松动半频峰比 (×1X峰)</label>
+                    <input type="number" id="diagLhalf" placeholder="0.300" min="0.050" max="1.000" step="0.001" value="${(d.looseness_half_ratio/1000).toFixed(3)}">
+                    <span class="hint">0.5×半频峰 > 1X峰×此比例时触发松动，默认 0.300</span>
+                </div>
+                <div class="field">
+                    <label>松动谐波串幅比 (×1X峰)</label>
+                    <input type="number" id="diagLharm" placeholder="0.100" min="0.020" max="0.500" step="0.001" value="${(d.looseness_harm_ratio/1000).toFixed(3)}">
+                    <span class="hint">谐波串每阶峰 > 1X峰×此比例时触发松动，默认 0.100</span>
                 </div>
 
-                <div class="section-label">━ 轴承检测参数 ━</div>
+                <div class="section-label">━ 轴承与叶轮检测参数 ━</div>
                 <div class="field">
                     <label>轴承频率倍数 (×1X)</label>
-                    <input type="number" id="diagBmul" placeholder="5.0" min="1.0" max="20.0" step="0.1" value="${(d.bearing_freq_multiplier/10).toFixed(1)}">
-                    <span class="hint">轴承搜索起始=1X×N，默认 5.0</span>
+                    <input type="number" id="diagBmul" placeholder="3.0" min="1.0" max="20.0" step="0.1" value="${(d.bearing_freq_multiplier/10).toFixed(1)}">
+                    <span class="hint">轴承搜索起始=1X×N，默认 3.0</span>
                 </div>
                 <div class="field">
                     <label>轴承幅度比 (×1X峰)</label>
-                    <input type="number" id="diagBamp" placeholder="0.150" min="0.050" max="1.000" step="0.001" value="${(d.bearing_amp_ratio/1000).toFixed(3)}">
-                    <span class="hint">轴承峰>1X峰×此比例时触发，默认 0.150</span>
+                    <input type="number" id="diagBamp" placeholder="0.250" min="0.050" max="1.000" step="0.001" value="${(d.bearing_amp_ratio/1000).toFixed(3)}">
+                    <span class="hint">轴承峰>1X峰×此比例时触发，默认 0.250</span>
                 </div>
                 <div class="field">
                     <label>谐波半宽 (Hz)</label>
@@ -1452,6 +1649,16 @@
                     <label>峰值显著性 (×均值)</label>
                     <input type="number" id="diagPpro" placeholder="4.0" min="1.0" max="20.0" step="0.1" value="${(d.peak_prominence_min/10).toFixed(1)}">
                     <span class="hint">1X峰必须>频谱均值×N，默认 4.0</span>
+                </div>
+                <div class="field">
+                    <label>VPF叶片倍数 (×1X)</label>
+                    <input type="number" id="diagVpf" placeholder="6.0" min="3.0" max="10.0" step="0.1" value="${(d.vpf_multiple/10).toFixed(1)}">
+                    <span class="hint">叶片通过频率=1X×N，搜索窗口=[N-1,N+1]×1X，默认 6.0</span>
+                </div>
+                <div class="field">
+                    <label>VPF幅值比 (×1X峰)</label>
+                    <input type="number" id="diagVpfAmp" placeholder="0.600" min="0.050" max="1.000" step="0.001" value="${(d.vpf_amp_ratio/1000).toFixed(3)}">
+                    <span class="hint">叶轮VPF峰>1X峰×此比例时触发，默认 0.600</span>
                 </div>
 
                 <div class="section-label">━ 高级参数 ━</div>
@@ -1550,11 +1757,11 @@
             /* ── 页1: 基频范围 ── */
             const rpmMinHz = parseFloat(document.getElementById('fftRpmMin').value);
             const rpmMaxHz = parseFloat(document.getElementById('fftRpmMax').value);
-            if (isNaN(rpmMinHz) || rpmMinHz < 0.1 || rpmMinHz > 200) {
-                statusEl.textContent = '⚠️ 基频下限范围: 0.1 ~ 200 Hz'; statusEl.style.color = '#f59e0b'; return;
+            if (isNaN(rpmMinHz) || rpmMinHz < 1.0 || rpmMinHz > 200) {
+                statusEl.textContent = '⚠️ 基频下限范围: 1.0 ~ 200 Hz'; statusEl.style.color = '#f59e0b'; return;
             }
-            if (isNaN(rpmMaxHz) || rpmMaxHz < 0.1 || rpmMaxHz > 200) {
-                statusEl.textContent = '⚠️ 基频上限范围: 0.1 ~ 200 Hz'; statusEl.style.color = '#f59e0b'; return;
+            if (isNaN(rpmMaxHz) || rpmMaxHz < 1.0 || rpmMaxHz > 200) {
+                statusEl.textContent = '⚠️ 基频上限范围: 1.0 ~ 200 Hz'; statusEl.style.color = '#f59e0b'; return;
             }
             if (rpmMinHz >= rpmMaxHz) {
                 statusEl.textContent = '⚠️ 下限必须小于上限'; statusEl.style.color = '#f59e0b'; return;
@@ -1576,6 +1783,12 @@
             const hhalfRaw = parseFloat(document.getElementById('diagHhalf').value);
             const hminRaw  = parseFloat(document.getElementById('diagHmin').value);
 
+            /* ── 页5: 叶轮与松动检测参数 ── */
+            const vpfRaw   = parseFloat(document.getElementById('diagVpf').value);
+            const vpfAmpRaw = parseFloat(document.getElementById('diagVpfAmp').value);
+            const lhalfRaw = parseFloat(document.getElementById('diagLhalf').value);
+            const lharmRaw = parseFloat(document.getElementById('diagLharm').value);
+
             /* 范围校验 */
             if (isNaN(cavRaw) || cavRaw < 0.05 || cavRaw > 0.95) {
                 statusEl.textContent = '⚠️ 汽蚀比值范围: 0.050 ~ 0.950'; statusEl.style.color = '#f59e0b'; return; }
@@ -1583,8 +1796,8 @@
                 statusEl.textContent = '⚠️ 不对中比范围: 0.10 ~ 5.00'; statusEl.style.color = '#f59e0b'; return; }
             if (isNaN(imbRaw) || imbRaw < 0.05 || imbRaw > 2.00) {
                 statusEl.textContent = '⚠️ 不平衡比范围: 0.05 ~ 2.00'; statusEl.style.color = '#f59e0b'; return; }
-            if (isNaN(teRaw) || teRaw < 1000000 || teRaw > 500000000) {
-                statusEl.textContent = '⚠️ 底噪阈值范围: 1,000,000 ~ 500,000,000'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(teRaw) || teRaw < 5000 || teRaw > 1000000) {
+                statusEl.textContent = '⚠️ 不平衡幅值下限范围: 5,000 ~ 1,000,000'; statusEl.style.color = '#f59e0b'; return; }
             if (isNaN(bmulRaw) || bmulRaw < 1.0 || bmulRaw > 20.0) {
                 statusEl.textContent = '⚠️ 轴承倍数范围: 1.0 ~ 20.0'; statusEl.style.color = '#f59e0b'; return; }
             if (isNaN(bampRaw) || bampRaw < 0.05 || bampRaw > 1.00) {
@@ -1597,6 +1810,14 @@
                 statusEl.textContent = '⚠️ 2X搜索半宽范围: 2.0 ~ 60.0 Hz'; statusEl.style.color = '#f59e0b'; return; }
             if (isNaN(hminRaw) || hminRaw < 5.0 || hminRaw > 200.0) {
                 statusEl.textContent = '⚠️ 2X搜索下限范围: 5.0 ~ 200.0 Hz'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(vpfRaw) || vpfRaw < 3.0 || vpfRaw > 10.0) {
+                statusEl.textContent = '⚠️ VPF倍数范围: 3.0 ~ 10.0'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(vpfAmpRaw) || vpfAmpRaw < 0.05 || vpfAmpRaw > 1.00) {
+                statusEl.textContent = '⚠️ VPF幅值比范围: 0.050 ~ 1.000'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(lhalfRaw) || lhalfRaw < 0.05 || lhalfRaw > 1.00) {
+                statusEl.textContent = '⚠️ 半频峰比范围: 0.050 ~ 1.000'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(lharmRaw) || lharmRaw < 0.02 || lharmRaw > 0.50) {
+                statusEl.textContent = '⚠️ 谐波串幅比范围: 0.020 ~ 0.500'; statusEl.style.color = '#f59e0b'; return; }
 
             /* 编码为 uint16_t 格式 (×10/×100/×1000) */
             const payload = JSON.stringify({
@@ -1609,9 +1830,13 @@
                 bearing_amp_ratio: Math.round(bampRaw * 1000),
                 harmonic_tolerance_hz: Math.round(htolRaw * 10),
                 peak_prominence_min: Math.round(pproRaw * 10),
-                total_energy_threshold: Math.round(teRaw),
+                imbalance_1x_abs_min: Math.round(teRaw),
                 harmonic_search_half_width_hz: Math.round(hhalfRaw * 10),
-                harmonic_search_min_hz: Math.round(hminRaw * 10)
+                harmonic_search_min_hz: Math.round(hminRaw * 10),
+                vpf_multiple: Math.round(vpfRaw * 10),
+                vpf_amp_ratio: Math.round(vpfAmpRaw * 1000),
+                looseness_half_ratio: Math.round(lhalfRaw * 1000),
+                looseness_harm_ratio: Math.round(lharmRaw * 1000)
             });
 
             mqttClient.publish(THRESHOLD_TOPIC, payload, { qos: 1 }, (err) => {
